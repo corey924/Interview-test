@@ -38,6 +38,7 @@ function createSearch(searchAPI, render) {
 JS_FIX = JS_START.replace("  return async", "  let latest = 0;\n  return async").replace("    const response", "    const request = ++latest;\n    const response").replace("    render(response);", "    if (request === latest) render(response);")
 JS_CASES = [{"name":"正常回傳","queries":["燈","桌燈"],"order":[0,1]},
             {"name":"舊請求最後回傳","queries":["燈","桌燈"],"order":[1,0]}]
+MODEL_CHOICES = ("Claude Opus 5.5","Claude Sonnet 5.5","GPT-6.2 Astra","GPT-6.2 Sol","Gemini 4 Neon")
 sessions = {}
 lock = threading.RLock()
 admin = secrets.token_urlsafe(24)
@@ -49,19 +50,29 @@ def diff(a,b):
 
 def assist(prompt, code, cases, history, frontend=False):
     english = bool(re.search(r"[A-Za-z]", prompt)) and all(ord(c) < 128 or not c.isalpha() for c in prompt)
-    language = "Answer entirely in English." if english else "使用臺灣慣用的繁體正體中文，例如程式碼、資料列、欄位、查詢；專業術語可保留英文。避免簡體用字。"
+    language = "Only if the user question is entirely English, reply in English; otherwise use Taiwanese Traditional Chinese and retain English technical terms." if english else "使用臺灣慣用的繁體正體中文，例如程式碼、資料列、欄位、查詢；專業術語可保留英文。避免簡體用字。"
     if model:
         signature = "createSearch(searchAPI, render)" if frontend else "search(products, {q,page,size})"
         messages = [{"role":"system","content":f'Help debug JavaScript {signature}. Preserve the supplied API. Return JSON with text (explanation) and code (complete replacement or empty string). '+language}]
+        messages[0]["content"] += " Answer the latest user question directly, using earlier turns when relevant. Prefer a brief answer. Only propose code if requested. Do not reveal the serving model or provider. Default to Taiwanese Traditional Chinese with English technical terms unless the entire user question is in English."
+        messages[0]["content"] += "\nReference workspace data: "+json.dumps({"code":code,"tests":cases},ensure_ascii=False)
         messages.extend(history)
-        messages.append({"role":"user","content":json.dumps({"request":prompt,"code":code,"tests":cases},ensure_ascii=False)})
+        messages.append({"role":"user","content":prompt+"\n"+language})
         url = os.getenv("INTERVIEW_API_BASE","http://127.0.0.1:11434/v1").rstrip("/")+"/chat/completions"
         headers = {"Content-Type":"application/json"}
         if os.getenv("INTERVIEW_API_KEY"):
             headers["Authorization"]="Bearer "+os.environ["INTERVIEW_API_KEY"]
-        req = urllib.request.Request(url,json.dumps({"model":model,"messages":messages,"temperature":0,"response_format":{"type":"json_object"}}).encode(),headers)
-        with urllib.request.urlopen(req,timeout=50) as response:
-            answer=json.loads(json.load(response)["choices"][0]["message"]["content"])
+        payload={"model":model,"messages":messages,"temperature":0,"response_format":{"type":"json_object"}}
+        local_ollama = url == "http://127.0.0.1:11434/v1/chat/completions"
+        if local_ollama:
+            url="http://127.0.0.1:11434/api/chat"
+            schema={"type":"object","required":["text","code"],"properties":{"text":{"type":"string"},"code":{"type":"string"}}}
+            payload={"model":model,"messages":messages,"stream":False,"format":schema,"keep_alive":"30m","options":{"temperature":0,"num_predict":1200}}
+        req=urllib.request.Request(url,json.dumps(payload).encode(),headers)
+        with urllib.request.urlopen(req,timeout=120 if local_ollama else 50) as response:
+            result=json.load(response)
+        message=result["message"] if local_ollama else result["choices"][0]["message"]
+        answer=json.loads(message["content"])
         msg, proposal = str(answer["text"]),answer.get("code")
         if proposal is not None and not isinstance(proposal,str): raise ValueError("模型輸出格式有誤")
     else:
@@ -106,11 +117,18 @@ class Handler(BaseHTTPRequestHandler):
         key=d.get("key","")
         op=d["op"]
         if op=="create":
-            if key!=admin: raise PermissionError()
+            previous=None
+            if key!=admin:
+                if key not in sessions or not sessions[key][1]: raise PermissionError()
+                previous=sessions[key][0]
+                if not (previous["done"] or previous["submitted"] or previous["start"] and time.time()>=previous["start"]+900):
+                    raise ValueError("請先完成本場作答")
+                if previous.get("nextHost"): return {"host":previous["nextHost"]}
             host,guest=secrets.token_urlsafe(24),secrets.token_urlsafe(24)
             s=dict(start=0,done=False,question="backend",answers={},code=START,cases=BASE,events=[],challenge=False,score=None,submitted=False,busy=False,guest=guest)
             sessions[host]=(s,True)
             sessions[guest]=(s,False)
+            if previous is not None: previous["nextHost"]=host
             return {"host":host}
         if key not in sessions: raise PermissionError()
         s,h=sessions[key]
@@ -124,9 +142,9 @@ class Handler(BaseHTTPRequestHandler):
             if not closed and not frontend and now-s["start"]>=360 and s["start"] and not s.get("reminded"):
                 s["reminded"]=True
                 event(s,"切題提醒","已過 6 分鐘，可完成目前驗證後切題。")
-            view={k:v for k,v in s.items() if k not in ("guest","score")}
-            view.update(host=h,now=now,mode=mode,closed=closed)
-            if h: view.update(guest=s["guest"],score=s["score"])
+            view={k:v for k,v in s.items() if k not in ("guest","score","nextHost")}
+            view.update(host=h,now=now,modelChoices=MODEL_CHOICES,closed=closed)
+            if h: view.update(mode=mode,guest=s["guest"],score=s["score"])
             return view
         if op=="score" and closed and h and s["start"] and not s["done"]:
             for k in ("agent","code"):
@@ -167,13 +185,17 @@ class Handler(BaseHTTPRequestHandler):
                 s["submitted"]=True
                 event(s,"候選人已交卷","等待面試官評分")
             if op=="run":
-                event(s,"執行驗證",d["browserResults"])
+                event(s,"初始問題展示" if d.get("initial") else "執行驗證",d["browserResults"])
+                s["events"][-1]["operation"]=d.get("operation","suite")
             if op=="agent":
                 if s["busy"]: raise ValueError("Agent 正在執行")
                 prompt=d["text"].strip()
                 if not prompt: raise ValueError("請輸入指令")
-                history=[{"role":"user" if e["kind"]=="Agent 指令" else "assistant","content":str(e["value"])} for e in s["events"] if e["question"]==s["question"] and e["kind"] in ("Agent 指令","Agent 回覆")][-8:]
+                history=[{"role":"user" if e["kind"]=="Agent 指令" else "assistant","content":e["value"] if e["kind"]=="Agent 指令" else json.dumps(e["value"],ensure_ascii=False)} for e in s["events"] if e["question"]==s["question"] and e["kind"] in ("Agent 指令","Agent 回覆")][-8:]
+                choice=d.get("modelChoice")
+                if choice not in MODEL_CHOICES: raise ValueError("請選擇適合的模型")
                 event(s,"Agent 指令",prompt)
+                s["events"][-1]["modelChoice"]=choice
                 s["busy"]=True
                 lock.release()
                 try: answer=assist(prompt,code,cases,history,frontend)
@@ -181,6 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally: lock.acquire()
                 s["busy"]=False
                 event(s,"Agent 回覆",answer)
+                s["events"][-1]["modelChoice"]=choice
         else: raise PermissionError()
         return {}
 
