@@ -32,8 +32,8 @@ flowchart LR
     Server <-->|讀寫場次| State["程序內場次資料"]
     Guest -->|作答與案例| Worker["瀏覽器驗證 Worker"]
     Worker -->|驗證結果或錯誤| Guest
-    Server <-->|選用模型請求與回覆| Model["OpenAI 相容模型服務"]
-    Host -->|下載| Export["本機結果 JSON"]
+    Server <-->|模型請求與回覆| Model["本機 Ollama 或 OpenAI 相容模型服務"]
+    Host -->|下載| Export["離線 HTML 報告或 JSON 紀錄"]
 ```
 
 ## 核心模組
@@ -43,7 +43,7 @@ flowchart LR
 | 啟動 | 設定監聽位址、通訊埠與模型模式，啟動 HTTP 服務。 | [start.ps1](../../start.ps1)、[server.py](../../server.py) |
 | HTTP 與場次 | 提供靜態資源、驗證場次角色、處理作答階段與評分，管理程序內作答及事件。 | [server.py](../../server.py) 的 `Handler` |
 | 瀏覽器頁面 | 呈現角色介面、同步編輯與場次、發起驗證及 Agent 操作，從面試官狀態組成匯出。 | [index.html](../../index.html)、[style.css](../../style.css)、[app.js](../../app.js) |
-| 題目與驗證 | 伺服器提供初始題目與案例。Worker 執行後端搜尋案例，並以自己的模擬 API 重播前端請求及畫面更新。 | [server.py](../../server.py)、[worker.js](../../worker.js) |
+| 題目與驗證 | 伺服器提供初始題目與案例。Worker 執行後端搜尋案例，並以附有商品價格的模擬 API 執行前端搜尋、排序與畫面更新。 | [server.py](../../server.py)、[worker.js](../../worker.js) |
 | Agent | 依設定產生規則式回覆或呼叫模型，將說明與程式建議納入場次事件。 | [server.py](../../server.py) 的 `assist` |
 
 ## 資料流
@@ -51,13 +51,13 @@ flowchart LR
 1. 面試官建立場次後分享候選人連結。兩端頁面使用各自憑證讀取場次，候選人首次讀取時啟動計時。作答、切題與交卷送到伺服器，另一端透過輪詢看見最新狀態。
 2. 候選人頁把目前程式和案例交給 Worker，取得結果或錯誤後，隨驗證操作送至伺服器記錄。前端題的驗證使用 Worker 內的模擬 API，兩題的作答可獨立驗證。
 3. Agent 指令、當前程式與案例由候選人頁送往伺服器。設定模型時，伺服器另將同題近期對話一併送往模型服務。回覆存入場次事件，候選人可在頁面選擇套用程式建議。
-4. 作答結束後，面試官將評分提交到伺服器。頁面取得評分及場次資料後，在瀏覽器組成 JSON 並下載。
+4. 作答結束後，面試官將評分提交到伺服器。面試官頁取得姓名、評分及場次資料後，可在瀏覽器產生離線 HTML 報告或 JSON 紀錄。
 
 ## 外部整合
 
 | 外部系統 | 整合方式 | 說明 |
 | --- | --- | --- |
-| OpenAI 相容模型服務 | Python 伺服器送出 HTTP JSON 請求。 | 設定模型才會呼叫。只指定模型時預設使用本機 Ollama 相容端點，實際部署的服務與端點 `[unverified]`。 |
+| 本機 Ollama 或 OpenAI 相容模型服務 | Python 伺服器送出 HTTP JSON 請求。 | 預設透過本機 Ollama 的 `/api/chat` 使用 Gemma 4 E2B。演練模式在服務內產生規則式回覆。 |
 | 現有視訊會議工具 | 面試人員在會議中操作螢幕分享。 | 屬於面試流程，應用程式與會議工具無程式介接。 |
 
 ## 已知風險與技術債 `[needs review]`
