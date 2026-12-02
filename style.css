@@ -59,7 +59,7 @@ button[aria-busy=true]::after{content:"";display:inline-block;width:.75em;height
 .identity-controls input{flex:1;min-width:0}
 .identity-controls button{flex:none}
 #comparisonSamples{margin:8px 0;padding:8px 12px 8px 28px;background:#e5edf6;overflow-wrap:anywhere}
-#observationGroup{margin-bottom:12px}
+#explorationStatus:not(:empty){margin:8px 0;color:#40566d}
 
 .workspace-code,.workspace-layout>.chat{min-width:0}
 .candidateView .grid>article{padding-inline:clamp(12px,1.65vw,24px)}
