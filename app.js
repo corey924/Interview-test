@@ -51,7 +51,6 @@ function exploration(){
  if(version===explorationVersion)return explorationSamples;
  explorationVersion=version;
  const events=state.events.filter(e=>e.question===state.question&&e.id>state.resetAt);
- if(events.some(e=>e.kind==="Agent 指令"))return explorationSamples=null;
  const operation=state.question==="backend"?"explore":"search";
  const samples=new Map();
  for(const event of events){
@@ -63,23 +62,14 @@ function exploration(){
  }
  return explorationSamples=[...samples.values()].slice(-2);
 }
-function copiedTask(text){
- const normalized=value=>value.toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
- let remaining=normalized(text);
- for(const id of ["taskTitle","taskIssue","taskTarget"]){
-  const fragment=normalized($(id).textContent);
-  if(fragment)remaining=remaining.replaceAll(fragment,"");
- }
- return !remaining;
-}
 function updateSend(){
- const samples=exploration();
- const ready=samples?.length===2;
  const prompt=$("prompt").value.trim();
- const observation=$("observation").value.trim();
- show("observationGroup",ready);
- $("explorationStatus").textContent=!samples?"":!ready?"先試一次不同的條件，取得兩組可比較的結果。":copiedTask(observation)?"先用自己的話記下條件與結果的差異，再向 Agent 提問。":prompt&&copiedTask(prompt)?"請寫下你想請 Agent 檢查或驗證的事項。":"把觀察當作證據，請 Agent 協助確認你的推論。";
- $("agent").disabled=!state||state.closed||state.busy||!!activeTask||!$("modelChoice").value||copiedTask(prompt)||(!!samples&&(!ready||copiedTask(observation)));
+ let required="";
+ if(state?.closed)required="作答已結束。";
+ else if(!$("modelChoice").value)required="請選擇模型。";
+ else if(!prompt)required="請輸入想詢問 Agent 的問題。";
+ if(!state?.host&&$("explorationStatus").textContent!==required)$("explorationStatus").textContent=required;
+ $("agent").disabled=!state||state.host||state.busy||!!activeTask||!!required;
 }
 function showExplorationSamples(){
  const samples=exploration();
@@ -254,7 +244,7 @@ async function refresh(signal){
  const spacesTask=!backend&&s.frontendTask==="trim-search";
  const priceTask=!backend&&s.frontendTask==="price-sort";
  const changed=state?.question!==s.question||state?.resetAt!==s.resetAt;state=s;
- if(!initialized||changed){clearTimeout(timer);$("prompt").value=$("observation").value="";promptHistory=null;show("entry",false);show("room",true);for(const id of ["invite","ratings","controls"])show(id,s.host);for(const id of ["candidate","agentPanel","share"])show(id,!s.host);
+ if(!initialized||changed){clearTimeout(timer);$("prompt").value="";promptHistory=null;show("entry",false);show("room",true);for(const id of ["invite","ratings","controls"])show(id,s.host);for(const id of ["candidate","agentPanel","share"])show(id,!s.host);
  $("mode").textContent=s.host?"面試官　／　"+s.mode:"候選人";$("url").value=location.origin+"/#room="+s.guest;$("source").value=s.code;$("cases").value=JSON.stringify(s.cases,null,2);initialized=true;
  $("modelChoice").replaceChildren(new Option("選擇適合任務的模型",""),...s.modelChoices.map(m=>new Option(m,m)));
  $("requestSummary").textContent="";
@@ -394,13 +384,9 @@ click("advance",async signal=>{const backend=state.question==="backend";if(!conf
 click("switch",async signal=>{if(!confirm("保留候選人作答並切題？"))return null;await api("next",{},signal);await refresh(signal)});
 click("run",signal=>testEntry(false,false,signal));click("replay",signal=>testEntry("replay",false,signal));click("agent",async signal=>{
  const text=$("prompt").value.trim();
- const samples=exploration();
- const observation=$("observation").value.trim();
- if(copiedTask(text)||(samples&&(samples.length!==2||copiedTask(observation))))return null;
- const english=/^[\x00-\x7f]*$/.test(observation+text);
- const message=samples?(english?"Observation: ":"觀察：")+observation+(english?"\n\nQuestion: ":"\n\n提問：")+text:text;
+ if(!text)return null;
  $("agent").disabled=true;
- const result=await action("agent",{text:message,modelChoice:$("modelChoice").value},signal);
+ const result=await action("agent",{text,modelChoice:$("modelChoice").value},signal);
  if(result.failed)return false;
  if($("prompt").value.trim()===text){$("prompt").value="";promptHistory=null}
 });
@@ -573,4 +559,3 @@ $("apiForm").onsubmit=e=>{e.preventDefault();withFeedback("執行請求",signal=
 $("shopForm").onsubmit=e=>{e.preventDefault();withFeedback("商品搜尋",signal=>testEntry("search",false,signal),$("searchBtn"))};
 
 $("prompt").oninput=()=>{promptHistory=null;updateSend()};$("modelChoice").onchange=updateSend;
-$("observation").oninput=updateSend;
